@@ -4,7 +4,7 @@ import https from 'node:https';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Response, SidecarApp } from 'sidecar_sdk';
-import { analyzeTrajectory } from './analyzer.mjs';
+import { analyzeTrajectory, buildModelCatalog } from './analyzer.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -79,12 +79,7 @@ async function refreshCatalog() {
     const resp = await lsRequest('GetAvailableModels', {
       metadata: { ideName: 'antigravity', extensionName: 'antigravity' },
     });
-    const models = resp?.response?.models || resp?.models || {};
-    const next = {};
-    for (const [id, m] of Object.entries(models)) {
-      const maxTokens = Number(m?.maxTokens) || 0;
-      if (maxTokens > 0) next[id] = { maxTokens, displayName: m.displayName || '' };
-    }
+    const next = buildModelCatalog(resp);
     if (Object.keys(next).length > 0) modelCatalog = next;
   } catch (err) {
     console.error('[mendeleev] model catalog unavailable:', err.message);
@@ -121,7 +116,10 @@ function fmtTok(n) {
     const v = n / 1e6;
     return Number.isInteger(v) ? `${v}M` : `${v.toFixed(1)}M`;
   }
-  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
+  if (n >= 1e3) {
+    const v = n / 1e3;
+    return Number.isInteger(v) ? `${v}k` : `${v.toFixed(1)}k`;
+  }
   return String(n);
 }
 

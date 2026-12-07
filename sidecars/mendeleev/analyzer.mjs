@@ -113,36 +113,96 @@ function estimateStepTokens(step) {
   return Math.max(1, Math.trunc(Buffer.byteLength(text, 'utf8') / 4));
 }
 
-function resolveModelInfo(modelId, displayNameHint, catalog = {}, pricingData = {}) {
+export function buildModelCatalog(resp) {
+  const models = resp?.response?.models || resp?.models || resp || {};
+  const catalog = {};
+  for (const [canonicalId, m] of Object.entries(models)) {
+    if (!m || typeof m !== 'object') continue;
+    const maxTokens = Number(m.maxTokens) || 0;
+    let contextLimitTokens = 0;
+    const cpRaw = m?.modelExperiments?.experiments?.CASCADE_USE_EXPERIMENT_CHECKPOINTER?.stringValue;
+    if (typeof cpRaw === 'string' && cpRaw.trim()) {
+      try {
+        const cp = JSON.parse(cpRaw);
+        const limit = Number(cp?.max_token_limit);
+        if (Number.isFinite(limit) && limit > 0) contextLimitTokens = limit;
+      } catch { /* ignore malformed checkpointer JSON */ }
+    }
+    if (maxTokens <= 0 && contextLimitTokens <= 0) continue;
+    const entry = {
+      canonicalId,
+      model: m.model || '',
+      displayName: m.displayName || '',
+      maxTokens,
+      contextLimitTokens,
+    };
+    catalog[canonicalId] = entry;
+    if (entry.model) catalog[entry.model] = entry;
+  }
+  return catalog;
+}
+
+function resolveModelInfo(modelId, displayNameHint, catalog = {}, pricingData = {}, ctxMeta = null) {
   const catEntry = catalog[modelId] || {};
   const phEntry = pricingData?.placeholders?.[modelId] || {};
   const displayName = displayNameHint || catEntry.displayName || phEntry.label || modelId || 'Unknown Model';
 
-  let limitTokens = Number(catEntry.maxTokens) || 0;
-  if (!limitTokens && modelId) {
+  let modelMaxTokens = Number(catEntry.maxTokens) || 0;
+  if (!modelMaxTokens && modelId) {
     const matched = FALLBACK_LIMITS.find(([prefix]) => modelId.startsWith(prefix));
-    if (matched) limitTokens = matched[1];
+    if (matched) modelMaxTokens = matched[1];
   }
-  if (!limitTokens) {
-    if (/gemini/i.test(displayName)) limitTokens = 1048576;
-    else if (/claude.*5\.5/i.test(displayName)) limitTokens = 1000000;
-    else if (/claude/i.test(displayName)) limitTokens = 250000;
-    else if (/gpt/i.test(displayName)) limitTokens = 131072;
+  if (!modelMaxTokens) {
+    if (/gemini/i.test(displayName)) modelMaxTokens = 1048576;
+    else if (/claude.*5\.5/i.test(displayName)) modelMaxTokens = 1000000;
+    else if (/claude/i.test(displayName)) modelMaxTokens = 250000;
+    else if (/gpt/i.test(displayName)) modelMaxTokens = 131072;
   }
 
-  return { modelId, displayName, limitTokens };
+  const ctxLimit = Number(ctxMeta?.maxContextTokens) || 0;
+  const catCtxLimit = Number(catEntry.contextLimitTokens) || 0;
+  const limitTokens = ctxLimit || catCtxLimit || modelMaxTokens;
+
+  return { modelId, displayName, limitTokens, modelMaxTokens };
 }
 
-function resolvePriceRule(modelId, pricingData = {}, atMs = Date.now()) {
+function resolvePriceRule(modelId, pricingData = {}, atMs = Date.now(), catalog = {}, responseModel = '') {
   const pricing = pricingData?.pricing || {};
   const ph = pricingData?.placeholders?.[modelId];
-  const canonical = ph?.modelId || modelId || '';
-  const lower = canonical.toLowerCase();
+  const rawCandidates = [
+    catalog[modelId]?.canonicalId,
+    ph?.modelId,
+    responseModel,
+    modelId,
+  ];
+  const candidates = [];
+  const seen = new Set();
+  for (const c of rawCandidates) {
+    const lower = String(c || '').trim().toLowerCase();
+    if (lower && !seen.has(lower)) {
+      seen.add(lower);
+      candidates.push(lower);
+    }
+  }
 
-  let rule = pricing[lower];
-  if (!rule) {
-    const key = Object.keys(pricing).find((k) => lower.includes(k) || k.includes(lower));
-    if (key) rule = pricing[key];
+  const keys = Object.keys(pricing);
+  let rule = null;
+  for (const lower of candidates) {
+    rule = pricing[lower] || null;
+    if (!rule && !lower.startsWith('model_placeholder_')) {
+      const superMatches = keys.filter((k) => lower.includes(k));
+      if (superMatches.length > 0) {
+        superMatches.sort((a, b) => b.length - a.length);
+        rule = pricing[superMatches[0]];
+      } else if (lower.length >= 4) {
+        const subMatches = keys.filter((k) => k.includes(lower));
+        if (subMatches.length > 0) {
+          subMatches.sort((a, b) => a.length - b.length);
+          rule = pricing[subMatches[0]];
+        }
+      }
+    }
+    if (rule) break;
   }
   if (!rule) return null;
 
@@ -157,7 +217,7 @@ function resolvePriceRule(modelId, pricingData = {}, atMs = Date.now()) {
   return rule;
 }
 
-function extractFiles(steps, workspace) {
+function extractFiles(steps, workspace, globalConfigDir = join(homedir(), '.gemini', 'config')) {
   const knowledge = [];
   const artifacts = [];
   const skills = [];
@@ -201,19 +261,44 @@ function extractFiles(steps, workspace) {
   }
 
   const systemFiles = [];
+  const seenSys = new Set();
+  const addSysPath = (full, isDir) => {
+    if (!existsSync(full)) return;
+    const short = shortenPath(full) + (isDir ? '/' : '');
+    if (seenSys.has(short)) return;
+    seenSys.add(short);
+    systemFiles.push({ path: short, tokens: 0 });
+  };
+
   if (workspace) {
-    for (const rel of ['.agents/rules', '.agents/skills', '.agents/workflows', '.gemini']) {
-      const full = join(workspace, rel);
-      if (existsSync(full)) {
-        systemFiles.push({ path: `${shortenPath(full)}/`, tokens: 0 });
+    for (const file of ['GEMINI.md', 'AGENTS.md']) {
+      addSysPath(join(workspace, file), false);
+    }
+    for (const root of ['.agents', '.agent', '_agents', '_agent']) {
+      for (const sub of ['rules', 'skills', 'workflows']) {
+        addSysPath(join(workspace, root, sub), true);
       }
+    }
+    addSysPath(join(workspace, '.gemini'), true);
+  }
+
+  if (globalConfigDir) {
+    for (const sub of ['rules', 'skills', 'plugins']) {
+      addSysPath(join(globalConfigDir, sub), true);
     }
   }
 
   return { knowledge, artifacts, skills, systemFiles };
 }
 
-function extractTelemetry(steps, genMetas, pricingData) {
+function extractTelemetry(steps, genMetas, pricingData, catalog = {}) {
+  const responseModelById = new Map();
+  for (const gm of genMetas) {
+    const cm = gm?.chatModel;
+    if (cm?.model && cm?.responseModel) {
+      responseModelById.set(cm.model, cm.responseModel);
+    }
+  }
   let totalInput = 0;
   let totalCacheRead = 0;
   let totalOutput = 0;
@@ -311,7 +396,13 @@ function extractTelemetry(steps, genMetas, pricingData) {
     totalResponse += rec.response;
     latestStepTokens = { input: rec.input, cacheRead: rec.cacheRead, output: rec.output };
 
-    const price = resolvePriceRule(rec.modelId, pricingData, rec.startMs || Date.now());
+    const price = resolvePriceRule(
+      rec.modelId,
+      pricingData,
+      rec.startMs || Date.now(),
+      catalog,
+      responseModelById.get(rec.modelId) || ''
+    );
     if (price) {
       hasPricedSteps = true;
       totalCostUsd +=
@@ -387,10 +478,11 @@ function classifyBucketWindow(bucket, nowMs = Date.now()) {
 }
 
 function isModelInGroup(modelName, groupName, groupDesc) {
-  const base = String(modelName || '').replace(/\s*\([^)]*\)\s*$/, '').trim().toLowerCase();
-  if (!base) return false;
+  const raw = String(modelName || '').trim().toLowerCase();
+  if (!raw) return false;
+  const base = raw.replace(/\s*\([^)]*\)\s*$/, '').trim();
   const hay = `${groupName || ''} ${groupDesc || ''}`.toLowerCase();
-  if (hay.includes(base)) return true;
+  if (hay.includes(raw) || (base && hay.includes(base))) return true;
   if (/claude|gpt/i.test(base) && /claude|gpt/i.test(hay)) return true;
   if (/gemini|orchestrator/i.test(base) && /gemini/i.test(hay)) return true;
   return false;
@@ -469,11 +561,13 @@ export function analyzeTrajectory({
   userStatus = null,
   quotaSummary = null,
   workspace = '',
+  globalConfigDir,
 }) {
   const steps = trajectory?.steps || [];
   const genMetas = trajectory?.generatorMetadata || [];
   const lastGm = genMetas.length ? genMetas[genMetas.length - 1] : null;
   const chatModel = lastGm?.chatModel || null;
+  const ctxMeta = chatModel?.chatStartMetadata?.contextWindowMetadata || null;
 
   // Determine active model
   let modelId = chatModel?.model || '';
@@ -487,11 +581,12 @@ export function analyzeTrajectory({
     }
   }
 
-  const { displayName, limitTokens } = resolveModelInfo(
+  const { displayName, limitTokens, modelMaxTokens } = resolveModelInfo(
     modelId,
     chatModel?.modelDisplayName,
     catalog,
-    pricingData
+    pricingData,
+    ctxMeta
   );
 
   // Initialize context counters
@@ -515,7 +610,6 @@ export function analyzeTrajectory({
     }
   }
 
-  const ctxMeta = chatModel?.chatStartMetadata?.contextWindowMetadata || null;
   const groups = ctxMeta?.tokenBreakdown?.groups || [];
   const activeCheckpoint = Number(chatModel?.chatStartMetadata?.checkpointIndex ?? -1);
   const hasBreakdown = groups.length > 0;
@@ -598,8 +692,8 @@ export function analyzeTrajectory({
     };
   }
 
-  const files = extractFiles(steps, workspace);
-  const telemetry = extractTelemetry(steps, genMetas, pricingData);
+  const files = extractFiles(steps, workspace, globalConfigDir);
+  const telemetry = extractTelemetry(steps, genMetas, pricingData, catalog);
   const quotas = extractQuotaPools(userStatus, modelId, quotaSummary, displayName);
 
   return {
@@ -607,7 +701,8 @@ export function analyzeTrajectory({
     modelId,
     usedTokens,
     limitTokens,
-    requestBudgetTokens: Number(ctxMeta?.maxContextTokens || 256000),
+    modelMaxTokens,
+    requestBudgetTokens: Number(ctxMeta?.maxContextTokens) || limitTokens,
     usedPct,
     freeTokens,
     heading,

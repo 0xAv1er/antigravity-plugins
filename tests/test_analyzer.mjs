@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { analyzeTrajectory, parseDurationSec } from '../sidecars/mendeleev/analyzer.mjs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { analyzeTrajectory, buildModelCatalog, parseDurationSec } from '../sidecars/mendeleev/analyzer.mjs';
 
 const pricingData = JSON.parse(
   readFileSync(new URL('../sidecars/mendeleev/pricing.json', import.meta.url), 'utf8')
@@ -131,11 +133,14 @@ test('analyzeTrajectory computes context, cache hit rate, TPS, TTFT, cost, and q
     pricingData,
     userStatus,
     quotaSummary,
+    globalConfigDir: '',
   });
 
   assert.equal(report.model, 'Gemini 4 Hydrogen (Medium)');
   assert.equal(report.usedTokens, 50000);
-  assert.equal(report.limitTokens, 1048576);
+  assert.equal(report.limitTokens, 512000);
+  assert.equal(report.modelMaxTokens, 1048576);
+  assert.equal(report.requestBudgetTokens, 512000);
   assert.equal(report.telemetry.cacheHitRate, 90);
   assert.equal(report.telemetry.avgTps, 200);
   assert.equal(report.telemetry.latestTtftSec, 1.5);
@@ -152,4 +157,253 @@ test('analyzeTrajectory computes context, cache hit rate, TPS, TTFT, cost, and q
   assert.equal(report.quotas.pools[1].name, 'Claude and GPT models');
   assert.equal(report.quotas.pools[1].isCurrent, false);
   assert.equal(report.quotas.pools[1].buckets[0].remainingPct, 100);
+});
+
+test('buildModelCatalog indexes by canonical ID and placeholder and parses checkpointer limit', () => {
+  const catalog = buildModelCatalog({
+    response: {
+      models: {
+        'gemini-4-neon-high': {
+          model: 'MODEL_PLACEHOLDER_M532',
+          displayName: 'Gemini 4 Neon (High)',
+          maxTokens: 1048576,
+          modelExperiments: {
+            experiments: {
+              CASCADE_USE_EXPERIMENT_CHECKPOINTER: {
+                stringValue: JSON.stringify({ max_token_limit: '512000' }),
+              },
+            },
+          },
+        },
+        'broken-cp-model': {
+          model: 'MODEL_PLACEHOLDER_M999',
+          displayName: 'Broken CP',
+          maxTokens: 256000,
+          modelExperiments: {
+            experiments: {
+              CASCADE_USE_EXPERIMENT_CHECKPOINTER: {
+                stringValue: '{invalid-json',
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+
+  assert.equal(catalog['gemini-4-neon-high'].canonicalId, 'gemini-4-neon-high');
+  assert.equal(catalog['MODEL_PLACEHOLDER_M532'].canonicalId, 'gemini-4-neon-high');
+  assert.equal(catalog['MODEL_PLACEHOLDER_M532'].maxTokens, 1048576);
+  assert.equal(catalog['MODEL_PLACEHOLDER_M532'].contextLimitTokens, 512000);
+  assert.equal(catalog['MODEL_PLACEHOLDER_M999'].contextLimitTokens, 0);
+  assert.equal(catalog['MODEL_PLACEHOLDER_M999'].maxTokens, 256000);
+});
+
+test('context window resolution follows maxContextTokens > checkpointer > maxTokens > fallback', () => {
+  const makeTrajectory = (maxContextTokens) => ({
+    steps: [
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        metadata: { generatorModel: 'MODEL_PLACEHOLDER_M532' },
+      },
+    ],
+    generatorMetadata: [
+      {
+        stepIndices: [0],
+        chatModel: {
+          model: 'MODEL_PLACEHOLDER_M532',
+          modelDisplayName: 'Gemini 4 Neon (High)',
+          chatStartMetadata: {
+            contextWindowMetadata: maxContextTokens
+              ? { estimatedTokensUsed: 1000, maxContextTokens }
+              : { estimatedTokensUsed: 1000 },
+          },
+        },
+      },
+    ],
+  });
+
+  const fullCatalog = buildModelCatalog({
+    models: {
+      'gemini-4-neon-high': {
+        model: 'MODEL_PLACEHOLDER_M532',
+        displayName: 'Gemini 4 Neon (High)',
+        maxTokens: 1048576,
+        modelExperiments: {
+          experiments: {
+            CASCADE_USE_EXPERIMENT_CHECKPOINTER: {
+              stringValue: JSON.stringify({ max_token_limit: '512000' }),
+            },
+          },
+        },
+      },
+    },
+  });
+
+  // 1. Live maxContextTokens wins
+  const r1 = analyzeTrajectory({
+    trajectory: makeTrajectory(400000),
+    catalog: fullCatalog,
+    pricingData,
+    globalConfigDir: '',
+  });
+  assert.equal(r1.limitTokens, 400000);
+  assert.equal(r1.modelMaxTokens, 1048576);
+
+  // 2. Checkpointer limit wins when maxContextTokens is absent
+  const r2 = analyzeTrajectory({
+    trajectory: makeTrajectory(0),
+    catalog: fullCatalog,
+    pricingData,
+    globalConfigDir: '',
+  });
+  assert.equal(r2.limitTokens, 512000);
+  assert.equal(r2.modelMaxTokens, 1048576);
+
+  // 3. Catalog maxTokens wins when checkpointer limit is absent
+  const noCpCatalog = buildModelCatalog({
+    models: {
+      'gemini-4-neon-high': {
+        model: 'MODEL_PLACEHOLDER_M532',
+        displayName: 'Gemini 4 Neon (High)',
+        maxTokens: 1048576,
+      },
+    },
+  });
+  const r3 = analyzeTrajectory({
+    trajectory: makeTrajectory(0),
+    catalog: noCpCatalog,
+    pricingData,
+    globalConfigDir: '',
+  });
+  assert.equal(r3.limitTokens, 1048576);
+
+  // 4. Static fallback when catalog is empty
+  const r4 = analyzeTrajectory({
+    trajectory: makeTrajectory(0),
+    catalog: {},
+    pricingData,
+    globalConfigDir: '',
+  });
+  assert.equal(r4.limitTokens, 1048576);
+});
+
+test('dynamic pricing resolves placeholders absent from pricing.json and avoids empty-modelId bug', () => {
+  const makeUsageTraj = ({ model, responseModel }) => ({
+    steps: [
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        metadata: {
+          generatorModel: model,
+          modelUsage: {
+            model,
+            inputTokens: '100000',
+            cacheReadTokens: '100000',
+            outputTokens: '10000',
+          },
+        },
+      },
+    ],
+    generatorMetadata: model
+      ? [
+          {
+            stepIndices: [0],
+            chatModel: {
+              model,
+              responseModel,
+              modelDisplayName: 'Test Model',
+            },
+          },
+        ]
+      : [],
+  });
+
+  // 1. MODEL_PLACEHOLDER_M532 (not in pricing.json.placeholders) resolves via GetAvailableModels catalog
+  const neonCatalog = buildModelCatalog({
+    models: {
+      'gemini-4-neon-high': {
+        model: 'MODEL_PLACEHOLDER_M532',
+        displayName: 'Gemini 4 Neon (High)',
+        maxTokens: 1048576,
+      },
+    },
+  });
+  const r1 = analyzeTrajectory({
+    trajectory: makeUsageTraj({ model: 'MODEL_PLACEHOLDER_M532' }),
+    catalog: neonCatalog,
+    pricingData,
+    globalConfigDir: '',
+  });
+  assert.ok(r1.telemetry.totalCostUsd > 0);
+  assert.ok(r1.telemetry.savedCostUsd > 0);
+
+  // 2. Empty catalog still resolves via chatModel.responseModel
+  const r2 = analyzeTrajectory({
+    trajectory: makeUsageTraj({ model: 'MODEL_PLACEHOLDER_M532', responseModel: 'gemini-4-neon' }),
+    catalog: {},
+    pricingData,
+    globalConfigDir: '',
+  });
+  assert.ok(r2.telemetry.totalCostUsd > 0);
+
+  // 3. Empty modelId does not falsely match first pricing entry
+  const r3 = analyzeTrajectory({
+    trajectory: makeUsageTraj({ model: '' }),
+    catalog: {},
+    pricingData,
+    globalConfigDir: '',
+  });
+  assert.equal(r3.telemetry.totalCostUsd, null);
+  assert.equal(r3.telemetry.savedCostUsd, null);
+
+  // 4. gemini-4-hydrogen-tiered-high resolves to gemini-4-hydrogen-tiered (input 1.5, cache 0.075, output 7.5)
+  const tieredCatalog = buildModelCatalog({
+    models: {
+      'gemini-4-hydrogen-tiered-high': {
+        model: 'MODEL_PLACEHOLDER_M530',
+        displayName: 'Gemini 4 Hydrogen (High)',
+        maxTokens: 1048576,
+      },
+    },
+  });
+  const r4 = analyzeTrajectory({
+    trajectory: makeUsageTraj({ model: 'MODEL_PLACEHOLDER_M530' }),
+    catalog: tieredCatalog,
+    pricingData,
+    globalConfigDir: '',
+  });
+  // (100k * 1.5 + 100k * 0.075 + 10k * 7.5) / 1e6 = 0.2325
+  assert.equal(r4.telemetry.totalCostUsd, 0.2325);
+});
+
+test('extractFiles discovers workspace customization files/dirs and globalConfigDir', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mendeleev-test-'));
+  const ws = join(root, 'workspace');
+  const globalDir = join(root, 'global-config');
+  try {
+    mkdirSync(ws, { recursive: true });
+    writeFileSync(join(ws, 'GEMINI.md'), '# rules');
+    writeFileSync(join(ws, 'AGENTS.md'), '# agents');
+    mkdirSync(join(ws, '.agent', 'skills'), { recursive: true });
+    mkdirSync(join(ws, '_agents', 'rules'), { recursive: true });
+    mkdirSync(join(globalDir, 'skills'), { recursive: true });
+    mkdirSync(join(globalDir, 'plugins'), { recursive: true });
+
+    const report = analyzeTrajectory({
+      trajectory: { steps: [{ type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { userResponse: 'hi' } }] },
+      pricingData,
+      workspace: ws,
+      globalConfigDir: globalDir,
+    });
+
+    const sysPaths = report.files.system.map((f) => f.path);
+    assert.ok(sysPaths.some((p) => p.endsWith('/GEMINI.md')));
+    assert.ok(sysPaths.some((p) => p.endsWith('/AGENTS.md')));
+    assert.ok(sysPaths.some((p) => p.endsWith('/.agent/skills/')));
+    assert.ok(sysPaths.some((p) => p.endsWith('/_agents/rules/')));
+    assert.ok(sysPaths.some((p) => p.endsWith('/global-config/skills/')));
+    assert.ok(sysPaths.some((p) => p.endsWith('/global-config/plugins/')));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

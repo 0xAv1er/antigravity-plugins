@@ -208,6 +208,7 @@
       errPrefix: '读取对话失败：',
       estCompaction: '压缩后预估 · 下轮对话更新精确值',
       estAwaiting: '预估占用（等待模型响应）',
+      ctxLimitTitle: '有效上下文窗口 {eff} · 模型物理上限 {max}',
       cats: {
         user: '用户消息',
         agent: 'Agent 回复',
@@ -266,6 +267,7 @@
       errPrefix: 'Failed to read conversation: ',
       estCompaction: 'Estimated after compaction · updates next turn',
       estAwaiting: 'Estimated usage (awaiting generation)',
+      ctxLimitTitle: 'Effective context window {eff} · Model max {max}',
       cats: {
         user: 'User messages',
         agent: 'Agent responses',
@@ -318,7 +320,10 @@
       const v = n / 1e6;
       return Number.isInteger(v) ? `${v}M` : `${v.toFixed(1)}M`;
     }
-    if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
+    if (n >= 1e3) {
+      const v = n / 1e3;
+      return Number.isInteger(v) ? `${v}k` : `${v.toFixed(1)}k`;
+    }
     return String(n);
   }
 
@@ -503,6 +508,10 @@
 
   function render(r) {
     const lim = r.limitTokens ? fmtTok(r.limitTokens) : t('unknown');
+    const limTitle =
+      r.modelMaxTokens > r.limitTokens
+        ? ` title="${esc(t('ctxLimitTitle', { eff: lim, max: fmtTok(r.modelMaxTokens) }))}"`
+        : '';
     main.innerHTML = `
       <div class="top">
         <div class="model" title="${esc(r.model)}"><span class="live on"></span>${esc(r.model)}</div>
@@ -513,7 +522,7 @@
       </div>
       <div class="usage">
         <span class="big num">${fmtTok(r.usedTokens)}</span>
-        <span class="of">/ ${esc(lim)} tokens</span>
+        <span class="of"${limTitle}>/ ${esc(lim)} tokens</span>
         ${r.limitTokens ? `<span class="pct num">${r.usedPct.toFixed(1)}%</span>` : ''}
       </div>
       ${renderGrid(r)}
