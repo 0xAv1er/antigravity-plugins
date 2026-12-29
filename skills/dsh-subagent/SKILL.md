@@ -11,7 +11,7 @@ Offload well-scoped implementation, test-fixing, review, or codebase research ta
 
 Use Antigravity's native `invoke_subagent` tool with:
 - `TypeName`: `dsh-worker`
-- `Model`: `flash_lite` (lightweight forwarding shell; `dsh-worker` does zero reasoning and only forwards to `dsh`)
+- `Model`: `flash` (lightweight forwarding shell; avoids `flash_lite` empty-output retry loops)
 - `Workspace`:
   - `inherit` for read-only tasks or non-overlapping writes
   - `share` for parallel write tasks that need isolated working copies

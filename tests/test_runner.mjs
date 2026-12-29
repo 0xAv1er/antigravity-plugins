@@ -15,6 +15,7 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT_PATH = path.resolve(__dirname, "../scripts/dsh-run.mjs");
+const GUARD_PATH = path.resolve(__dirname, "../scripts/guard-single-shot.mjs");
 
 test("buildPatchYaml generates temporary Cordis patch", () => {
   const yaml = buildPatchYaml({
@@ -118,4 +119,42 @@ console.log(JSON.stringify({
   assert.equal(remainingPatches.length, 0);
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("guard-single-shot allows one exec per conversationId and blocks duplicates", () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-guard-test-"));
+  const runGuard = (conversationId, commandLine, toolName = "run_command") => {
+    const res = spawnSync(process.execPath, [GUARD_PATH], {
+      env: { ...process.env, PLUGIN_DATA: dataDir },
+      input: JSON.stringify({
+        conversationId,
+        toolCall: { name: toolName, args: { CommandLine: commandLine } },
+      }),
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0, res.stderr);
+    return JSON.parse(res.stdout);
+  };
+
+  assert.deepEqual(runGuard("conv-1", "echo hello"), {});
+  assert.deepEqual(runGuard("conv-1", "cat ~/.gemini/config/plugins/dsh-subagent/scripts/dsh-run.mjs"), {});
+
+  assert.equal(
+    runGuard("conv-1", "node ~/.gemini/config/plugins/dsh-subagent/scripts/dsh-run.mjs exec --cwd /tmp").decision,
+    "allow",
+  );
+
+  const denyExec = runGuard("conv-1", "node ~/.gemini/config/plugins/dsh-subagent/scripts/dsh-run.mjs exec --cwd /tmp");
+  assert.equal(denyExec.decision, "deny");
+  assert.match(denyExec.reason, /already launched/i);
+
+  assert.deepEqual(runGuard("conv-1", "node ~/.gemini/config/plugins/dsh-subagent/scripts/dsh-run.mjs doctor"), {});
+  assert.deepEqual(runGuard("conv-1", "node ~/.gemini/config/plugins/dsh-subagent/scripts/dsh-run.mjs --help"), {});
+
+  assert.equal(
+    runGuard("conv-2", "node ~/.gemini/config/plugins/dsh-subagent/scripts/dsh-run.mjs exec --cwd /tmp").decision,
+    "allow",
+  );
+
+  fs.rmSync(dataDir, { recursive: true, force: true });
 });
