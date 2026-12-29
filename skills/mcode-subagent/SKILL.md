@@ -11,7 +11,7 @@ Offload well-scoped implementation, frontend/UX building, review, or codebase ex
 
 Use Antigravity's native `invoke_subagent` tool with:
 - `TypeName`: `mcode-worker`
-- `Model`: `flash_lite` (lightweight forwarding shell; `mcode-worker` does zero reasoning and only forwards to `mcode`)
+- `Model`: `flash` (lightweight forwarding shell; avoids `flash_lite` empty-output retry loops)
 - `Workspace`:
   - `inherit` for read-only tasks or non-overlapping writes
   - `share` for parallel write tasks that need isolated working copies
