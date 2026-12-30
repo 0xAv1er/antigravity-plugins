@@ -23,8 +23,8 @@
 ## 安装
 
 ```bash
-agy plugin validate --strict ./antigravity-mcode-subagent
-agy plugin install ./antigravity-mcode-subagent
+agy plugin validate --strict ./plugins/mcode-subagent
+agy plugin install ./plugins/mcode-subagent
 ```
 
 或直接将本目录复制到 `~/.gemini/config/plugins/mcode-subagent`。

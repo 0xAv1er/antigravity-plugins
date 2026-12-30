@@ -42,12 +42,14 @@ Antigravity 生态中已经有非常优秀的上下文与用量监控插件：
 
 ```bash
 # macOS / Linux
-git clone https://github.com/Xav1erSue/antigravity-mendeleev.git ~/.gemini/config/plugins/mendeleev
+git clone https://github.com/0xAv1er/antigravity-plugins.git
+agy plugin install ./antigravity-plugins/plugins/mendeleev
 ```
 
 ```powershell
 # Windows (PowerShell)
-git clone https://github.com/Xav1erSue/antigravity-mendeleev.git "$env:USERPROFILE\.gemini\config\plugins\mendeleev"
+git clone https://github.com/0xAv1er/antigravity-plugins.git
+agy plugin install .\antigravity-plugins\plugins\mendeleev
 ```
 
 然后在 Antigravity Desktop 的 **Customizations → Installed** 中启用 **Mendeleev · 门捷列夫**，在右侧辅助面板打开 **Mendeleev** 即可。
@@ -69,4 +71,4 @@ node --test tests/test_analyzer.mjs
 
 ## License
 
-[MIT](LICENSE) © 2026 [Xav1erSue](https://github.com/Xav1erSue)
+[MIT](LICENSE) © 2026 [0xAv1er](https://github.com/0xAv1er)

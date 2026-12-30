@@ -2,6 +2,9 @@
   "name": "mendeleev",
   "displayName": "Mendeleev · 门捷列夫",
   "version": "1.0.2",
+  "author": "0xAv1er",
+  "homepage": "https://github.com/0xAv1er/antigravity-plugins/tree/main/plugins/mendeleev",
+  "repository": "https://github.com/0xAv1er/antigravity-plugins",
   "description": "像化学家一样透视每个模型的每次调用：精准上下文占用、缓存命中率、TPS、首字延迟、估算费用与配额池。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

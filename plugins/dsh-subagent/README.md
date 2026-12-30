@@ -23,8 +23,8 @@ Keep your primary Antigravity session focused on architecture, planning, and ver
 ## Install
 
 ```bash
-agy plugin validate --strict ./antigravity-dsh-subagent
-agy plugin install ./antigravity-dsh-subagent
+agy plugin validate --strict ./plugins/dsh-subagent
+agy plugin install ./plugins/dsh-subagent
 ```
 
 Or copy the directory directly into `~/.gemini/config/plugins/dsh-subagent`.

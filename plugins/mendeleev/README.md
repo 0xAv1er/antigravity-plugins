@@ -42,12 +42,14 @@ Clone this repository into your Antigravity plugins directory:
 
 ```bash
 # macOS / Linux
-git clone https://github.com/Xav1erSue/antigravity-mendeleev.git ~/.gemini/config/plugins/mendeleev
+git clone https://github.com/0xAv1er/antigravity-plugins.git
+agy plugin install ./antigravity-plugins/plugins/mendeleev
 ```
 
 ```powershell
 # Windows (PowerShell)
-git clone https://github.com/Xav1erSue/antigravity-mendeleev.git "$env:USERPROFILE\.gemini\config\plugins\mendeleev"
+git clone https://github.com/0xAv1er/antigravity-plugins.git
+agy plugin install .\antigravity-plugins\plugins\mendeleev
 ```
 
 Then enable **Mendeleev · 门捷列夫** in **Customizations → Installed** in Antigravity Desktop and open **Mendeleev** in the right side panel.
@@ -69,4 +71,4 @@ This project stands on the shoulders of the following open-source projects (both
 
 ## License
 
-[MIT](LICENSE) © 2026 [Xav1erSue](https://github.com/Xav1erSue)
+[MIT](LICENSE) © 2026 [0xAv1er](https://github.com/0xAv1er)

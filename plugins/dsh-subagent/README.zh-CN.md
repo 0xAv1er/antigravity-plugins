@@ -23,8 +23,8 @@
 ## 安装
 
 ```bash
-agy plugin validate --strict ./antigravity-dsh-subagent
-agy plugin install ./antigravity-dsh-subagent
+agy plugin validate --strict ./plugins/dsh-subagent
+agy plugin install ./plugins/dsh-subagent
 ```
 
 或直接将本目录复制到 `~/.gemini/config/plugins/dsh-subagent`。

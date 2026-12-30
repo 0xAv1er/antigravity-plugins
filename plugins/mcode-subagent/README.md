@@ -23,8 +23,8 @@ Keep your primary Antigravity session focused on architecture, planning, and ver
 ## Install
 
 ```bash
-agy plugin validate --strict ./antigravity-mcode-subagent
-agy plugin install ./antigravity-mcode-subagent
+agy plugin validate --strict ./plugins/mcode-subagent
+agy plugin install ./plugins/mcode-subagent
 ```
 
 Or copy the directory directly into `~/.gemini/config/plugins/mcode-subagent`.
