@@ -1,0 +1,16 @@
+{
+  "mcode-single-shot": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./scripts/guard-single-shot.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
