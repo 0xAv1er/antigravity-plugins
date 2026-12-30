@@ -30,8 +30,8 @@ agy plugin install ./plugins/dsh-subagent
 ## 校验与测试
 
 ```bash
-# 校验合集中的所有插件
-agy plugin validate --strict ./marketplace.json
+# 校验仓库内的所有插件
+for p in plugins/*; do agy plugin validate --strict "$p"; done
 
 # 运行全部单元测试（Node.js 20+，零外部依赖）
 node --test plugins/*/tests/*.mjs

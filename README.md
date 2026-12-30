@@ -30,8 +30,8 @@ Or copy a plugin directory directly into `~/.gemini/config/plugins/<name>` (macO
 ## Validate & Test
 
 ```bash
-# Validate every plugin in the catalog
-agy plugin validate --strict ./marketplace.json
+# Validate every plugin in the repository
+for p in plugins/*; do agy plugin validate --strict "$p"; done
 
 # Run all unit tests (Node.js 20+, zero dependencies)
 node --test plugins/*/tests/*.mjs
